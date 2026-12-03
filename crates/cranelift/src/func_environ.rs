@@ -2567,6 +2567,10 @@ impl<'module_environment> TargetEnvironment for FuncEnvironment<'module_environm
 }
 
 impl FuncEnvironment<'_> {
+    pub fn wani_native_addresses(&self) -> bool {
+        self.tunables.wani_native_addresses
+    }
+
     pub fn heaps(&self) -> &PrimaryMap<Heap, HeapData> {
         &self.heaps
     }

@@ -79,7 +79,9 @@ use crate::{
     cursor::{Cursor, CursorPosition, FuncCursor},
     dominator_tree::DominatorTree,
     flowgraph::ControlFlowGraph,
-    inst_predicates::{inst_addr_offset_type, inst_store_data, visit_block_succs},
+    inst_predicates::{
+        inst_addr_offset_type, inst_store_data, is_volatile_memory_access, visit_block_succs,
+    },
     ir::{
         AliasRegion, Block, Endianness, Function, Inst, Opcode, Type, Value, immediates::Offset32,
     },
@@ -91,8 +93,8 @@ use cranelift_entity::{EntityRef, SecondaryMap, packed_option::PackedOption};
 
 /// Determine whether this opcode behaves as a memory fence, i.e.,
 /// prohibits any moving of memory accesses across it.
-fn has_memory_fence_semantics(op: Opcode) -> bool {
-    match op {
+fn has_memory_fence_semantics(func: &Function, inst: Inst) -> bool {
+    match func.dfg.insts[inst].opcode() {
         Opcode::AtomicRmw
         | Opcode::AtomicCas
         | Opcode::AtomicLoad
@@ -101,7 +103,7 @@ fn has_memory_fence_semantics(op: Opcode) -> bool {
         | Opcode::Debugtrap
         | Opcode::SequencePoint => true,
         Opcode::Call | Opcode::CallIndirect | Opcode::TryCall | Opcode::TryCallIndirect => true,
-        _ => false,
+        _ => is_volatile_memory_access(func, inst),
     }
 }
 
@@ -249,7 +251,7 @@ impl LastStores {
     ) {
         let opcode = func.dfg.insts[inst].opcode();
 
-        if has_memory_fence_semantics(opcode) {
+        if has_memory_fence_semantics(func, inst) {
             self.fence(func, inst, observed_stores);
         }
         // Explicitly trapping instructions (`trap`, `trapz`, `udiv`,
@@ -779,7 +781,9 @@ impl<'a> AliasAnalysis<'a> {
             self.mem_values,
         );
 
-        let result = if let Some((address, offset, ty)) = inst_addr_offset_type(func, inst) {
+        let result = if let Some((address, offset, ty)) =
+            inst_addr_offset_type(func, inst).filter(|_| !is_volatile_memory_access(func, inst))
+        {
             let address = func.dfg.resolve_aliases(address);
             let opcode = func.dfg.insts[inst].opcode();
 
@@ -806,7 +810,7 @@ impl<'a> AliasAnalysis<'a> {
                         // A store with memory fence semantics (such as an
                         // atomic store) is observable by other threads, so it
                         // can never be eliminated.
-                        && !has_memory_fence_semantics(func.dfg.insts[last_store].opcode())
+                        && !has_memory_fence_semantics(func, last_store)
                         // `last_store` must really be a store that
                         // writes exactly the bytes this store
                         // overwrites (same region, address, offset,

@@ -71,6 +71,9 @@ define_tunables! {
         /// The size, in bytes, of the guard page region for linear memories.
         pub memory_guard_size: u64,
 
+        /// Use WANI process virtual addresses for guest memory operands.
+        pub wani_native_addresses: bool,
+
         /// The size, in bytes, to allocate at the end of a relocated linear
         /// memory for growth.
         pub memory_reservation_for_growth: u64,
@@ -253,6 +256,7 @@ impl Tunables {
             // limits quite conservative.
             memory_reservation: 1 << 20,
             memory_guard_size: 0,
+            wani_native_addresses: false,
             memory_reservation_for_growth: 0,
 
             // General options which have the same defaults regardless of

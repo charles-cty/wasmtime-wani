@@ -2752,6 +2752,32 @@ impl Config {
             None
         };
 
+        if tunables.wani_native_addresses {
+            use target_lexicon::{Architecture, OperatingSystem};
+            let target = self.compiler_target();
+            ensure!(
+                target.architecture == Architecture::X86_64
+                    && target.operating_system == OperatingSystem::Windows,
+                "WANI native addresses require Windows x64"
+            );
+            ensure!(
+                !tunables.winch_callable,
+                "WANI native addresses require Cranelift"
+            );
+            ensure!(
+                tunables.signals_based_traps,
+                "WANI native addresses require native traps"
+            );
+            ensure!(
+                !features.contains(WasmFeatures::MULTI_MEMORY),
+                "WANI requires a single address space"
+            );
+            ensure!(
+                !tunables.memory_may_move && !tunables.memory_init_cow,
+                "WANI requires fixed, explicitly initialized memory backing"
+            );
+        }
+
         if tunables.debug_guest {
             ensure!(
                 cfg!(feature = "debug"),
@@ -3217,6 +3243,21 @@ impl Config {
     /// > compiler.
     pub fn signals_based_traps(&mut self, enable: bool) -> &mut Self {
         self.tunables.signals_based_traps = Some(enable);
+        self
+    }
+
+    /// Compile core Wasm memory operands as Windows x64 process virtual addresses.
+    ///
+    /// # Safety
+    ///
+    /// The embedder must isolate the guest in a process that can be fully compromised.
+    /// It must install a trap handler, supply WANI address-space backing, and reserve
+    /// the inaccessible 4 GiB through 8 GiB range for wasm32 before entering guest code.
+    pub unsafe fn wani_native_addresses(&mut self) -> &mut Self {
+        self.tunables.wani_native_addresses = Some(true);
+        self.memory_may_move(false);
+        self.memory_init_cow(false);
+        self.wasm_multi_memory(false);
         self
     }
 

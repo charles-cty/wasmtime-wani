@@ -2912,11 +2912,12 @@ where
     }
 }
 
-/// Debug-assert that every CLIF memory instruction in `func` carries an alias
-/// region.
+/// Debug-assert that every nonvolatile CLIF memory instruction in `func`
+/// carries an alias region.
 ///
-/// The Wasm-to-CLIF translation in `crates/cranelift/*` tags 100% of the memory
-/// instructions it emits (loads, stores, and atomics) with an alias region.
+/// The Wasm-to-CLIF translation in `crates/cranelift/*` tags ordinary memory
+/// instructions with an alias region. WANI's volatile accesses can alias
+/// physically shared memory through different virtual addresses.
 /// This helper upholds that invariant; it is called at each
 /// `FunctionBuilder::finalize` site, after finalization so that the stack-map
 /// spills inserted by the safepoint pass (tagged via the
@@ -2934,8 +2935,9 @@ pub(crate) fn debug_assert_all_mem_insts_have_alias_regions(func: &ir::Function)
                     continue;
                 }
                 if let Some(flags) = func.dfg.insts[inst].memflags() {
+                    let flags = func.dfg.mem_flags[flags];
                     debug_assert!(
-                        func.dfg.mem_flags[flags].alias_region().is_some(),
+                        flags.is_volatile() || flags.alias_region().is_some(),
                         "CLIF memory instruction emitted without an alias region: {}",
                         func.dfg.display_inst(inst),
                     );

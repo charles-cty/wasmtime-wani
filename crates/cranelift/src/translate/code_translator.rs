@@ -3618,6 +3618,26 @@ fn prepare_addr(
 ) -> WasmResult<Reachability<(MemFlagsData, Value, Value)>> {
     let index = environ.stacks.pop1();
 
+    if environ.wani_native_addresses() {
+        let addr = if builder.func.dfg.value_type(index) == I32 {
+            // A wasm32 memarg plus its zero-extended operand can address up to 8 GiB.
+            // The worker reserves an inaccessible range from 4 GiB through 8 GiB.
+            let extended = builder.ins().uextend(I64, index);
+            builder
+                .ins()
+                .iadd_imm_s(extended, memarg.offset.cast_signed())
+        } else if memarg.offset != 0 {
+            let offset = builder.ins().iconst(I64, memarg.offset.cast_signed());
+            environ.uadd_overflow_trap(builder, index, offset, ir::TrapCode::HEAP_OUT_OF_BOUNDS)
+        } else {
+            index
+        };
+        let flags = MemFlagsData::new()
+            .with_endianness(ir::Endianness::Little)
+            .with_volatile();
+        return Ok(Reachability::Reachable((flags, index, addr)));
+    }
+
     let memory_index = MemoryIndex::from_u32(memarg.memory);
     let heap = environ.get_or_create_heap(builder.func, memory_index);
 

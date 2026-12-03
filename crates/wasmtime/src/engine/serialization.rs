@@ -296,6 +296,7 @@ impl Metadata<'_> {
             collector,
             memory_reservation,
             memory_guard_size,
+            wani_native_addresses,
             debug_native,
             debug_guest,
             debug_symbols,
@@ -360,6 +361,11 @@ impl Metadata<'_> {
             memory_guard_size,
             other.memory_guard_size,
             "memory guard size",
+        )?;
+        Self::check_bool(
+            wani_native_addresses,
+            other.wani_native_addresses,
+            "WANI native addresses",
         )?;
         Self::check_bool(
             debug_native,

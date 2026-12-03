@@ -2,6 +2,13 @@
 use crate::ir::immediates::Offset32;
 use crate::ir::{self, Block, DataFlowGraph, Function, Inst, InstructionData, Opcode, Type, Value};
 
+/// Does this instruction carry the volatile memory flag?
+pub fn is_volatile_memory_access(func: &Function, inst: Inst) -> bool {
+    func.dfg.insts[inst]
+        .memflags()
+        .is_some_and(|flags| func.dfg.mem_flags[flags].is_volatile())
+}
+
 /// Test whether the given opcode is unsafe to even consider as side-effect-free.
 #[inline(always)]
 fn trivially_has_side_effects(opcode: Opcode) -> bool {
@@ -38,7 +45,9 @@ fn is_load_with_defined_trapping(
 fn has_side_effect(func: &Function, inst: Inst) -> bool {
     let data = &func.dfg.insts[inst];
     let opcode = data.opcode();
-    trivially_has_side_effects(opcode) || is_load_with_defined_trapping(opcode, data, &func.dfg)
+    trivially_has_side_effects(opcode)
+        || is_load_with_defined_trapping(opcode, data, &func.dfg)
+        || is_volatile_memory_access(func, inst)
 }
 
 /// Does the given instruction behave as a "pure" node with respect to
@@ -54,7 +63,7 @@ pub fn is_pure_for_egraph(func: &Function, inst: Inst) -> bool {
             ..
         } => {
             let flags = func.dfg.mem_flags[flags];
-            flags.readonly() && flags.notrap() && flags.can_move()
+            flags.readonly() && flags.notrap() && flags.can_move() && !flags.is_volatile()
         }
         _ => false,
     };

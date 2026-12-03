@@ -1,0 +1,18 @@
+test optimize
+set opt_level=speed
+target x86_64
+
+function %guest_accesses(i64, i64) -> i32 {
+block0(v0: i64, v1: i64):
+    v2 = load.i32 notrap volatile v0
+    v3 = iconst.i32 21
+    store notrap volatile v3, v1
+    store notrap volatile v3, v1
+    v4 = load.i32 notrap volatile v0
+    return v4
+    ; regex: VALUE=v[0-9]+
+    ; check: load.i32 notrap volatile v0
+    ; check: store notrap volatile $VALUE, v1
+    ; check: store notrap volatile $VALUE, v1
+    ; check: load.i32 notrap volatile v0
+}

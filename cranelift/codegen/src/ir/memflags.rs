@@ -159,6 +159,9 @@ pub struct MemFlagsData {
 
     /// The alias region for this memory operation, if any.
     region: PackedOption<AliasRegion>,
+
+    /// Whether this access must be preserved even if its result is unused.
+    volatile: bool,
 }
 
 const fn no_alias_region() -> PackedOption<AliasRegion> {
@@ -171,6 +174,7 @@ impl MemFlagsData {
         Self {
             flags: MachMemFlags::new(),
             region: no_alias_region(),
+            volatile: false,
         }
     }
 
@@ -194,6 +198,17 @@ impl MemFlagsData {
     /// Sets the alias region that this works on to the specified `region`.
     pub fn set_alias_region(&mut self, region: Option<AliasRegion>) {
         self.region = region.into();
+    }
+
+    /// Whether this access must execute once and in order with other memory operations.
+    pub const fn is_volatile(self) -> bool {
+        self.volatile
+    }
+
+    /// Preserve this access and its ordering in the compiler. This does not emit a hardware fence.
+    pub const fn with_volatile(mut self) -> Self {
+        self.volatile = true;
+        self
     }
 
     /// Set a flag bit by name.
@@ -223,6 +238,7 @@ impl MemFlagsData {
                 self.with_endianness(Endianness::Big)
             }
             "can_move" => self.with_can_move(),
+            "volatile" => self.with_volatile(),
 
             other => match TrapCode::from_str(other) {
                 Ok(code) => self.with_trap_code(Some(code)),
@@ -390,6 +406,7 @@ impl From<MachMemFlags> for MemFlagsData {
         Self {
             flags,
             region: no_alias_region(),
+            volatile: false,
         }
     }
 }
@@ -397,6 +414,9 @@ impl From<MachMemFlags> for MemFlagsData {
 impl fmt::Display for MemFlagsData {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.flags)?;
+        if self.volatile {
+            write!(f, " volatile")?;
+        }
         match self.alias_region() {
             None => {}
             Some(region) => write!(f, " {region}")?,

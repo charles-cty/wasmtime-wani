@@ -6,7 +6,9 @@
 // top of it, e.g. the side-effect/coloring analysis and the scan support.
 
 use crate::entity::SecondaryMap;
-use crate::inst_predicates::{has_lowering_side_effect, is_constant_64bit};
+use crate::inst_predicates::{
+    has_lowering_side_effect, is_constant_64bit, is_volatile_memory_access,
+};
 use crate::ir::{
     ArgumentPurpose, Block, BlockArg, Constant, ConstantData, DataFlowGraph, ExternalName,
     Function, GlobalValue, GlobalValueData, Immediate, Inst, InstructionData, RelSourceLoc, SigRef,
@@ -1564,7 +1566,9 @@ impl<'func, I: VCodeInst> Lower<'func, I> {
                 let src_side_effect = src_entry_color.get() != 0;
                 trace!(" -> src inst {}", self.f.dfg.display_inst(src_inst));
                 trace!(" -> has lowering side effect: {}", src_side_effect);
-                if is_value_use_root(self.f, src_inst) {
+                if is_volatile_memory_access(self.f, src_inst) {
+                    InputSourceInst::None
+                } else if is_value_use_root(self.f, src_inst) {
                     // If this instruction is a "root instruction" then it's
                     // required that we can't look through it to see the
                     // definition. This means that the `ValueUseState` for the
