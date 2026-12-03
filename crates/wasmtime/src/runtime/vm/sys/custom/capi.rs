@@ -43,8 +43,29 @@ pub use WASMTIME_PROT_WRITE as PROT_WRITE;
 /// was resumed to.
 #[cfg(has_native_signals)]
 #[expect(non_camel_case_types, reason = "matching C conventions")]
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 pub type wasmtime_trap_handler_t =
     extern "C" fn(ip: usize, fp: usize, has_faulting_addr: bool, faulting_addr: usize);
+
+/// Windows x64 trap continuation for the custom platform's VEH.
+#[cfg(all(has_native_signals, windows, target_arch = "x86_64"))]
+#[repr(C)]
+pub struct WasmtimeTrapContinuation {
+    pub pc: usize,
+    pub sp: usize,
+    pub fp: usize,
+}
+
+/// Windows x64 trap callback. On success the VEH resumes using `continuation`.
+#[cfg(all(has_native_signals, windows, target_arch = "x86_64"))]
+#[expect(non_camel_case_types, reason = "matching C conventions")]
+pub type wasmtime_trap_handler_t = extern "C" fn(
+    ip: usize,
+    fp: usize,
+    has_faulting_addr: bool,
+    faulting_addr: usize,
+    continuation: &mut WasmtimeTrapContinuation,
+) -> bool;
 
 /// Abstract pointer type used in the `wasmtime_memory_image_*` APIs which
 /// is defined by the embedder.
