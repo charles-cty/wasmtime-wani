@@ -116,12 +116,16 @@ pub(crate) fn from_runtime_box(
                 }
             };
 
-            // If a fault address was present, for example with segfaults,
-            // then simultaneously assert that it's within a known linear memory
-            // and additionally translate it to a wasm-local address to be added
-            // as context to the error.
-            if let Some(fault) = faulting_addr.and_then(|addr| store.wasm_fault(pc, addr)) {
-                err = err.context(fault);
+            if let Some(addr) = faulting_addr {
+                // WANI data instructions address the process VA directly. The
+                // marked memory instruction may fault outside a linear window.
+                if store.engine().tunables().wani_native_addresses
+                    && matches!(trap, CompiledTrap::Normal(Trap::MemoryOutOfBounds))
+                {
+                    err = err.context(format!("guest memory access at {addr:#018x}"));
+                } else if let Some(fault) = store.wasm_fault(pc, addr) {
+                    err = err.context(fault);
+                }
             }
             (err, Some(pc))
         }
