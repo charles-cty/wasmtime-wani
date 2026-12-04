@@ -101,14 +101,14 @@ mod static_;
 #[cfg(feature = "pooling-allocator")]
 use self::static_::StaticMemory;
 
-#[cfg(feature = "threads")]
+#[cfg(any(feature = "threads", feature = "custom-sync-primitives"))]
 mod shared_memory;
-#[cfg(feature = "threads")]
+#[cfg(any(feature = "threads", feature = "custom-sync-primitives"))]
 pub use shared_memory::SharedMemory;
 
-#[cfg(not(feature = "threads"))]
+#[cfg(not(any(feature = "threads", feature = "custom-sync-primitives")))]
 mod shared_memory_disabled;
-#[cfg(not(feature = "threads"))]
+#[cfg(not(any(feature = "threads", feature = "custom-sync-primitives")))]
 pub use shared_memory_disabled::SharedMemory;
 
 /// A memory allocator

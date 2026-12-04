@@ -12,6 +12,8 @@ macro_rules! foreach_builtin_function {
             wani_memory_copy(vmctx: vmctx, dst: size, src: size, len: size) -> bool;
             wani_memory_fill(vmctx: vmctx, dst: size, val: u32, len: size) -> bool;
             wani_memory_init(vmctx: vmctx, dst: size, src: pointer, len: size) -> bool;
+            wani_atomic_wait(vmctx: vmctx, addr: size, expected: u64, timeout: u64, bytes: u32, shared: u32) -> u64;
+            wani_atomic_notify(vmctx: vmctx, addr: size, count: u32, shared: u32) -> u64;
             // Returns the current size of the passive `elem` segment.
             passive_elem_segment_len(vmctx: vmctx, elem: u32) -> size;
             // Returns the base address of the passive `elem` segment.
@@ -363,6 +365,8 @@ impl BuiltinFunctionIndex {
             (@get memory_atomic_notify u64) => (TrapSentinel::Negative);
             (@get memory_atomic_wait32 u64) => (TrapSentinel::Negative);
             (@get memory_atomic_wait64 u64) => (TrapSentinel::Negative);
+            (@get wani_atomic_wait u64) => (TrapSentinel::Negative);
+            (@get wani_atomic_notify u64) => (TrapSentinel::Negative);
 
             // GC allocation functions return a u32 which is zero to indicate a
             // trap.

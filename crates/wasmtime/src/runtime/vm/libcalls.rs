@@ -434,6 +434,38 @@ unsafe fn wani_memory_init(
     wani_address_space(store).write(dst, data)
 }
 
+fn wani_atomic_wait(
+    store: &mut dyn VMStore,
+    _: InstanceId,
+    address: usize,
+    expected: u64,
+    timeout_ns: u64,
+    bytes: u32,
+    shared: u32,
+) -> Result<u32, Trap> {
+    let space = wani_address_space(store);
+    if shared == 0 {
+        space.check_atomic_access(address, bytes)?;
+        return Err(Trap::AtomicWaitNonSharedMemory);
+    }
+    Ok(space.atomic_wait(address, expected, bytes, timeout_ns.cast_signed())? as u32)
+}
+
+fn wani_atomic_notify(
+    store: &mut dyn VMStore,
+    _: InstanceId,
+    address: usize,
+    count: u32,
+    shared: u32,
+) -> Result<u32, Trap> {
+    let space = wani_address_space(store);
+    if shared == 0 {
+        space.check_atomic_access(address, 4)?;
+        return Ok(0);
+    }
+    space.atomic_notify(address, count)
+}
+
 // Implementation of `ref.func`.
 fn ref_func(store: &mut dyn VMStore, instance: InstanceId, func_index: u32) -> NonNull<u8> {
     let (instance, registry) = store.instance_and_module_registry_mut(instance);

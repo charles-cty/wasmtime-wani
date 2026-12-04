@@ -3510,12 +3510,12 @@ impl MemoryType {
     /// `self` and the initial contents of the memory, if any, will be all zero.
     pub fn default_value(&self, store: impl AsContextMut) -> Result<Extern> {
         Ok(if self.is_shared() {
-            #[cfg(feature = "threads")]
+            #[cfg(any(feature = "threads", feature = "custom-sync-primitives"))]
             {
                 let store = store.as_context();
                 Extern::SharedMemory(crate::SharedMemory::new(store.engine(), self.clone())?)
             }
-            #[cfg(not(feature = "threads"))]
+            #[cfg(not(any(feature = "threads", feature = "custom-sync-primitives")))]
             {
                 bail!("creation of shared memories disabled at compile time")
             }

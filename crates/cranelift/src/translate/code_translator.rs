@@ -1424,7 +1424,9 @@ pub fn translate_operator(
             let expected = environ.stacks.pop1(); // 32 or 64 (per the `Ixx` in `IxxAtomicWait`)
             assert!(builder.func.dfg.value_type(expected) == implied_ty);
             let addr = environ.stacks.pop1();
-            let effective_addr = if memarg.offset == 0 {
+            let effective_addr = if environ.wani_native_addresses() {
+                wani_effective_address(builder, environ, addr, memarg.offset)
+            } else if memarg.offset == 0 {
                 addr
             } else {
                 let index_type = environ.heaps()[heap].index_type();
@@ -1448,7 +1450,9 @@ pub fn translate_operator(
             let heap = environ.get_or_create_heap(builder.func, memory_index);
             let count = environ.stacks.pop1(); // 32 (fixed)
             let addr = environ.stacks.pop1();
-            let effective_addr = if memarg.offset == 0 {
+            let effective_addr = if environ.wani_native_addresses() {
+                wani_effective_address(builder, environ, addr, memarg.offset)
+            } else if memarg.offset == 0 {
                 addr
             } else {
                 let index_type = environ.heaps()[heap].index_type();
@@ -3619,25 +3623,7 @@ fn prepare_addr(
     let index = environ.stacks.pop1();
 
     if environ.wani_native_addresses() {
-        let addr = if builder.func.dfg.value_type(index) == I32 {
-            let extended = builder.ins().uextend(I64, index);
-            if memarg.offset == 0 {
-                extended
-            } else {
-                // The sum has 33 bits. Sign-extending its high bit sends
-                // out-of-range starts to inaccessible Windows kernel addresses.
-                let sum = builder
-                    .ins()
-                    .iadd_imm_s(extended, memarg.offset.cast_signed());
-                let shifted = builder.ins().ishl_imm_u(sum, 31);
-                builder.ins().sshr_imm_u(shifted, 31)
-            }
-        } else if memarg.offset != 0 {
-            let offset = builder.ins().iconst(I64, memarg.offset.cast_signed());
-            environ.uadd_overflow_trap(builder, index, offset, ir::TrapCode::HEAP_OUT_OF_BOUNDS)
-        } else {
-            index
-        };
+        let addr = wani_effective_address(builder, environ, index, memarg.offset);
         let flags = MemFlagsData::new()
             .with_endianness(ir::Endianness::Little)
             .with_volatile();
@@ -3802,6 +3788,30 @@ fn prepare_addr(
     flags.set_alias_region(Some(region));
 
     Ok(Reachability::Reachable((flags, index, addr)))
+}
+
+fn wani_effective_address(
+    builder: &mut FunctionBuilder<'_>,
+    environ: &mut FuncEnvironment<'_>,
+    index: Value,
+    offset: u64,
+) -> Value {
+    if builder.func.dfg.value_type(index) == I32 {
+        let extended = builder.ins().uextend(I64, index);
+        if offset == 0 {
+            extended
+        } else {
+            // Sign-extend the 33-bit sum so addresses beyond 4 GiB fault on access.
+            let sum = builder.ins().iadd_imm_s(extended, offset.cast_signed());
+            let shifted = builder.ins().ishl_imm_u(sum, 31);
+            builder.ins().sshr_imm_u(shifted, 31)
+        }
+    } else if offset != 0 {
+        let offset = builder.ins().iconst(I64, offset.cast_signed());
+        environ.uadd_overflow_trap(builder, index, offset, ir::TrapCode::HEAP_OUT_OF_BOUNDS)
+    } else {
+        index
+    }
 }
 
 fn align_atomic_addr(

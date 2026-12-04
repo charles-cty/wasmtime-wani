@@ -659,7 +659,7 @@ impl Instance {
     ///
     /// Panics if `index` is out-of-bounds for this instance.
     #[cfg_attr(
-        not(feature = "threads"),
+        not(any(feature = "threads", feature = "custom-sync-primitives")),
         expect(unused_variables, reason = "definitions cfg'd to dummy",)
     )]
     pub fn get_exported_memory(&self, store: StoreId, index: MemoryIndex) -> ExportMemory {

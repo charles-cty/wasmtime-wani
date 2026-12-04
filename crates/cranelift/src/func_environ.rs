@@ -4987,6 +4987,25 @@ impl FuncEnvironment<'_> {
         timeout: ir::Value,
     ) -> WasmResult<ir::Value> {
         let mut pos = builder.cursor();
+        if self.wani_native_addresses() {
+            let is_wait32 = pos.func.dfg.value_type(expected) == I32;
+            let expected = if is_wait32 {
+                pos.ins().uextend(I64, expected)
+            } else {
+                expected
+            };
+            let bytes = pos.ins().iconst(I32, if is_wait32 { 4 } else { 8 });
+            let shared = pos
+                .ins()
+                .iconst(I32, i64::from(self.memory(memory_index).shared));
+            let vmctx = self.vmctx_val(&mut pos);
+            let wait = self.builtin_functions.wani_atomic_wait(&mut pos.func);
+            let call = pos
+                .ins()
+                .call(wait, &[vmctx, addr, expected, timeout, bytes, shared]);
+            let result = pos.func.dfg.first_result(call);
+            return Ok(pos.ins().ireduce(I32, result));
+        }
         let addr = self.cast_index_to_i64(&mut pos, addr, self.memory(memory_index).idx_type);
         let implied_ty = pos.func.dfg.value_type(expected);
         let wait_func = self.get_memory_atomic_wait(&mut pos.func, implied_ty);
@@ -5011,6 +5030,16 @@ impl FuncEnvironment<'_> {
         count: ir::Value,
     ) -> WasmResult<ir::Value> {
         let mut pos = builder.cursor();
+        if self.wani_native_addresses() {
+            let shared = pos
+                .ins()
+                .iconst(I32, i64::from(self.memory(memory_index).shared));
+            let vmctx = self.vmctx_val(&mut pos);
+            let notify = self.builtin_functions.wani_atomic_notify(&mut pos.func);
+            let call = pos.ins().call(notify, &[vmctx, addr, count, shared]);
+            let result = pos.func.dfg.first_result(call);
+            return Ok(pos.ins().ireduce(I32, result));
+        }
         let addr = self.cast_index_to_i64(&mut pos, addr, self.memory(memory_index).idx_type);
         let atomic_notify = self.builtin_functions.memory_atomic_notify(&mut pos.func);
 

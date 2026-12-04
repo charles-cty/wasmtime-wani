@@ -1,14 +1,20 @@
 use crate::Engine;
 use crate::prelude::*;
-use crate::runtime::vm::memory::{LocalMemory, MmapMemory, validate_atomic_addr};
+use crate::runtime::vm::memory::LocalMemory;
+#[cfg(feature = "threads")]
+use crate::runtime::vm::memory::{MmapMemory, validate_atomic_addr};
+#[cfg(feature = "threads")]
 use crate::runtime::vm::parking_spot::{ParkingSpot, Waiter};
 use crate::runtime::vm::{self, Memory, VMMemoryDefinition, WaitResult};
-use std::cell::RefCell;
-use std::ops::Range;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use crate::sync::RwLock;
+use alloc::sync::Arc;
+use core::{ops::Range, ptr::NonNull, sync::atomic::Ordering, time::Duration};
+#[cfg(feature = "threads")]
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicU32, AtomicU64},
+    time::Instant,
+};
 use wasmtime_environ::Trap;
 
 /// For shared memory (and only for shared memory), this lock-version restricts
@@ -24,6 +30,8 @@ pub struct SharedMemory(Arc<SharedMemoryInner>);
 
 struct SharedMemoryInner {
     memory: RwLock<LocalMemory>,
+    wani_address_space: Option<Arc<dyn crate::WaniAddressSpace>>,
+    #[cfg(feature = "threads")]
     spot: ParkingSpot,
     ty: wasmtime_environ::Memory,
     def: LongTermVMMemoryDefinition,
@@ -40,9 +48,23 @@ impl SharedMemory {
         // Note that without a limiter being passed to `limit_new` this
         // `assert_ready` should never panic.
         let (minimum_bytes, maximum_bytes) = vm::assert_ready(Memory::limit_new(ty, None))?;
-        let mmap_memory = MmapMemory::new(ty, &memory_tunables, minimum_bytes, maximum_bytes)?;
         let boxed: Box<dyn crate::runtime::vm::RuntimeLinearMemory> =
-            try_new::<Box<_>>(mmap_memory)?;
+            if tunables.wani_native_addresses {
+                let creator = engine.config().mem_creator.as_ref().unwrap();
+                creator.new_memory(ty, &memory_tunables, minimum_bytes, maximum_bytes)?
+            } else {
+                #[cfg(feature = "threads")]
+                {
+                    try_new::<Box<_>>(MmapMemory::new(
+                        ty,
+                        &memory_tunables,
+                        minimum_bytes,
+                        maximum_bytes,
+                    )?)?
+                }
+                #[cfg(not(feature = "threads"))]
+                bail!("shared memory without std requires WANI native addresses");
+            };
         Self::wrap(
             engine,
             ty,
@@ -64,8 +86,16 @@ impl SharedMemory {
         if !ty.shared {
             bail!("shared memory must have a `shared` memory type");
         }
+        let wani_address_space = engine.config().wani_address_space.clone();
+        #[cfg(not(feature = "threads"))]
+        ensure!(
+            wani_address_space.is_some(),
+            "shared memory without std requires WANI native addresses"
+        );
         Ok(Self(try_new::<Arc<_>>(SharedMemoryInner {
             ty: *ty,
+            wani_address_space,
+            #[cfg(feature = "threads")]
             spot: ParkingSpot::default(),
             def: LongTermVMMemoryDefinition(memory.vmmemory()),
             memory: RwLock::new(memory),
@@ -89,7 +119,7 @@ impl SharedMemory {
 
     /// Same as `RuntimeLinearMemory::grow`, except with `&self`.
     pub fn grow(&self, delta_pages: u64) -> Result<Option<(usize, usize)>, Error> {
-        let mut memory = self.0.memory.write().unwrap();
+        let mut memory = self.0.memory.write();
         // Without a limiter being passed in this shouldn't have an await point,
         // so it should be safe to assert that it's ready.
         let result = vm::assert_ready(memory.grow(delta_pages, None))?;
@@ -124,10 +154,21 @@ impl SharedMemory {
 
     /// Implementation of `memory.atomic.notify` for this shared memory.
     pub fn atomic_notify(&self, addr_index: u64, count: u32) -> Result<u32, Trap> {
-        let ptr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
-        log::trace!("memory.atomic.notify(addr={addr_index:#x}, count={count})");
-        let ptr = unsafe { &*ptr };
-        Ok(self.0.spot.notify(ptr, count))
+        if let Some(space) = &self.0.wani_address_space {
+            return space.atomic_notify(
+                usize::try_from(addr_index).map_err(|_| Trap::MemoryOutOfBounds)?,
+                count,
+            );
+        }
+        #[cfg(feature = "threads")]
+        {
+            let ptr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
+            log::trace!("memory.atomic.notify(addr={addr_index:#x}, count={count})");
+            let ptr = unsafe { &*ptr };
+            Ok(self.0.spot.notify(ptr, count))
+        }
+        #[cfg(not(feature = "threads"))]
+        unreachable!()
     }
 
     /// Implementation of `memory.atomic.wait32` for this shared memory.
@@ -137,29 +178,42 @@ impl SharedMemory {
         expected: u32,
         timeout: Option<Duration>,
     ) -> Result<WaitResult, Trap> {
-        let addr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
-        log::trace!(
-            "memory.atomic.wait32(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
-        );
+        if let Some(space) = &self.0.wani_address_space {
+            return space.atomic_wait(
+                usize::try_from(addr_index).map_err(|_| Trap::MemoryOutOfBounds)?,
+                u64::from(expected),
+                4,
+                timeout_ns(timeout),
+            );
+        }
+        #[cfg(feature = "threads")]
+        {
+            let addr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
+            log::trace!(
+                "memory.atomic.wait32(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
+            );
 
-        // SAFETY: `addr_index` was validated by `validate_atomic_addr` above.
-        assert!(std::mem::size_of::<AtomicU32>() == 4);
-        assert!(std::mem::align_of::<AtomicU32>() <= 4);
-        let atomic = unsafe { AtomicU32::from_ptr(addr.cast()) };
-        // Wasm linear memory is always little-endian, but `AtomicU32` uses the
-        // host's native endianness.
-        let expected = expected.to_le();
+            // SAFETY: `addr_index` was validated by `validate_atomic_addr` above.
+            assert!(std::mem::size_of::<AtomicU32>() == 4);
+            assert!(std::mem::align_of::<AtomicU32>() <= 4);
+            let atomic = unsafe { AtomicU32::from_ptr(addr.cast()) };
+            // Wasm linear memory is always little-endian, but `AtomicU32` uses the
+            // host's native endianness.
+            let expected = expected.to_le();
 
-        // Note that `checked_add` is used such that when `timeout` is too large
-        // it'll cause there to be no timeout at all if we can't represent the
-        // deadline. That effectively maps to the requested timeout since if we
-        // can't represent the deadline we'll be here awhile.
-        let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
+            // Note that `checked_add` is used such that when `timeout` is too large
+            // it'll cause there to be no timeout at all if we can't represent the
+            // deadline. That effectively maps to the requested timeout since if we
+            // can't represent the deadline we'll be here awhile.
+            let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
 
-        WAITER.with(|waiter| {
-            let mut waiter = waiter.borrow_mut();
-            Ok(self.0.spot.wait32(atomic, expected, deadline, &mut waiter))
-        })
+            WAITER.with(|waiter| {
+                let mut waiter = waiter.borrow_mut();
+                Ok(self.0.spot.wait32(atomic, expected, deadline, &mut waiter))
+            })
+        }
+        #[cfg(not(feature = "threads"))]
+        unreachable!()
     }
 
     /// Implementation of `memory.atomic.wait64` for this shared memory.
@@ -169,41 +223,61 @@ impl SharedMemory {
         expected: u64,
         timeout: Option<Duration>,
     ) -> Result<WaitResult, Trap> {
-        let addr = validate_atomic_addr(&self.0.def.0, addr_index, 8, 8)?;
-        log::trace!(
-            "memory.atomic.wait64(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
-        );
+        if let Some(space) = &self.0.wani_address_space {
+            return space.atomic_wait(
+                usize::try_from(addr_index).map_err(|_| Trap::MemoryOutOfBounds)?,
+                expected,
+                8,
+                timeout_ns(timeout),
+            );
+        }
+        #[cfg(feature = "threads")]
+        {
+            let addr = validate_atomic_addr(&self.0.def.0, addr_index, 8, 8)?;
+            log::trace!(
+                "memory.atomic.wait64(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
+            );
 
-        // SAFETY: `addr_index` was validated by `validate_atomic_addr` above.
-        assert!(std::mem::size_of::<AtomicU64>() == 8);
-        assert!(std::mem::align_of::<AtomicU64>() <= 8);
-        let atomic = unsafe { AtomicU64::from_ptr(addr.cast()) };
-        // Wasm linear memory is always little-endian, but `AtomicU64` uses the
-        // host's native endianness.
-        let expected = expected.to_le();
+            // SAFETY: `addr_index` was validated by `validate_atomic_addr` above.
+            assert!(std::mem::size_of::<AtomicU64>() == 8);
+            assert!(std::mem::align_of::<AtomicU64>() <= 8);
+            let atomic = unsafe { AtomicU64::from_ptr(addr.cast()) };
+            // Wasm linear memory is always little-endian, but `AtomicU64` uses the
+            // host's native endianness.
+            let expected = expected.to_le();
 
-        // See `atomic_wait32` for why this is using `checked_add`.
-        let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
+            // See `atomic_wait32` for why this is using `checked_add`.
+            let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
 
-        WAITER.with(|waiter| {
-            let mut waiter = waiter.borrow_mut();
-            Ok(self.0.spot.wait64(atomic, expected, deadline, &mut waiter))
-        })
+            WAITER.with(|waiter| {
+                let mut waiter = waiter.borrow_mut();
+                Ok(self.0.spot.wait64(atomic, expected, deadline, &mut waiter))
+            })
+        }
+        #[cfg(not(feature = "threads"))]
+        unreachable!()
     }
 
     pub(crate) fn byte_size(&self) -> usize {
-        self.0.memory.read().unwrap().byte_size()
+        self.0.memory.read().byte_size()
     }
 
     pub(crate) fn needs_init(&self) -> bool {
-        self.0.memory.read().unwrap().needs_init()
+        self.0.memory.read().needs_init()
     }
 
     pub(crate) fn wasm_accessible(&self) -> Range<usize> {
-        self.0.memory.read().unwrap().wasm_accessible()
+        self.0.memory.read().wasm_accessible()
     }
 }
 
+fn timeout_ns(timeout: Option<Duration>) -> i64 {
+    timeout.map_or(-1, |timeout| {
+        i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX)
+    })
+}
+
+#[cfg(feature = "threads")]
 thread_local! {
     /// Structure used in conjunction with `ParkingSpot` to block the current
     /// thread if necessary. Note that this is lazily initialized.

@@ -2659,7 +2659,9 @@ impl Config {
             bail!("exceptions support requires garbage collection (GC) to be enabled in the build");
         }
 
-        if !cfg!(feature = "threads") && features.threads() {
+        let wani_threads = self.tunables.wani_native_addresses == Some(true)
+            && (!cfg!(feature = "runtime") || cfg!(feature = "custom-sync-primitives"));
+        if !cfg!(feature = "threads") && !wani_threads && features.threads() {
             bail!("support for threads was disabled at compile time")
         }
 
@@ -2785,9 +2787,12 @@ impl Config {
                 "WANI native addresses require native traps"
             );
             ensure!(
-                !features.intersects(WasmFeatures::MULTI_MEMORY | WasmFeatures::CUSTOM_PAGE_SIZES)
-                    && !features.threads(),
-                "WANI requires single-threaded memory with 64 KiB pages"
+                !features.intersects(
+                    WasmFeatures::MULTI_MEMORY
+                        | WasmFeatures::CUSTOM_PAGE_SIZES
+                        | WasmFeatures::SHARED_EVERYTHING_THREADS
+                ),
+                "WANI requires a single memory with 64 KiB pages"
             );
             ensure!(
                 !tunables.memory_may_move && !tunables.memory_init_cow,
@@ -3280,8 +3285,8 @@ impl Config {
     /// # Safety
     ///
     /// The embedder must isolate the guest in a process that can be fully compromised.
-    /// It must install a trap handler, supply WANI address-space backing, and reserve
-    /// the inaccessible 4 GiB through 8 GiB range for wasm32 before entering guest code.
+    /// It must install a trap handler, supply WANI address-space backing, and
+    /// reserve an inaccessible guard at 4 GiB before entering wasm32 guest code.
     pub unsafe fn wani_native_addresses(&mut self) -> &mut Self {
         self.tunables.wani_native_addresses = Some(true);
         self.memory_may_move(false);
@@ -3292,6 +3297,8 @@ impl Config {
         self.guard_before_linear_memory(false);
         self.wasm_custom_page_sizes(false);
         self.wasm_multi_memory(false);
+        self.wasm_features(WasmFeatures::THREADS, true);
+        self.shared_memory(true);
         self
     }
 

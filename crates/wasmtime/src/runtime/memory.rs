@@ -862,6 +862,18 @@ pub unsafe trait WaniAddressSpace: MemoryCreator {
     fn copy(&self, destination: usize, source: usize, bytes: usize) -> Result<()>;
     /// Fills a writable guest range with a byte value.
     fn fill(&self, destination: usize, value: u8, bytes: usize) -> Result<()>;
+    /// Checks alignment and read access to an atomic word in a guest mapping.
+    fn check_atomic_access(&self, address: usize, bytes: u32) -> Result<(), Trap>;
+    /// Compares the atomic word and enrolls a waiter. Negative timeouts are infinite.
+    fn atomic_wait(
+        &self,
+        address: usize,
+        expected: u64,
+        bytes: u32,
+        timeout_ns: i64,
+    ) -> Result<WaitResult, Trap>;
+    /// Wakes up to `count` waiters at a readable, aligned guest address.
+    fn atomic_notify(&self, address: usize, count: u32) -> Result<u32, Trap>;
 }
 
 /// A constructor for externally-created shared memory.
@@ -920,7 +932,7 @@ impl SharedMemory {
     /// This function will return an [`OutOfMemory`][crate::OutOfMemory] error when
     /// memory allocation fails. See the `OutOfMemory` type's documentation for
     /// details on Wasmtime's out-of-memory handling.
-    #[cfg(feature = "threads")]
+    #[cfg(any(feature = "threads", feature = "custom-sync-primitives"))]
     pub fn new(engine: &Engine, ty: MemoryType) -> Result<Self> {
         if !ty.is_shared() {
             bail!("shared memory must have the `shared` flag enabled on its memory type")
@@ -989,7 +1001,12 @@ impl SharedMemory {
     /// The memory returned must be accessed safely through the `Atomic*` types
     /// in the [`std::sync::atomic`] module. Casting to those types must
     /// currently be done unsafely.
+    ///
+    /// # Panics
+    ///
+    /// Panics for WANI native addresses, where the window contains inaccessible pages.
     pub fn data(&self) -> &[UnsafeCell<u8>] {
+        assert!(self.engine.config().wani_address_space.is_none());
         unsafe {
             let definition = self.vm.vmmemory_ptr().as_ref();
             slice::from_raw_parts(definition.base.as_ptr().cast(), definition.current_length())
