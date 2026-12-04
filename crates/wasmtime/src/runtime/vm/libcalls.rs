@@ -390,6 +390,50 @@ unsafe fn memory_fill(
     }
 }
 
+fn wani_address_space(store: &dyn VMStore) -> &dyn crate::WaniAddressSpace {
+    store
+        .engine()
+        .config()
+        .wani_address_space
+        .as_deref()
+        .unwrap()
+}
+
+fn wani_memory_copy(
+    store: &mut dyn VMStore,
+    _: InstanceId,
+    dst: usize,
+    src: usize,
+    len: usize,
+) -> Result<()> {
+    wani_address_space(store).copy(dst, src, len)
+}
+
+fn wani_memory_fill(
+    store: &mut dyn VMStore,
+    _: InstanceId,
+    dst: usize,
+    val: u32,
+    len: usize,
+) -> Result<()> {
+    wani_address_space(store).fill(dst, val.to_le_bytes()[0], len)
+}
+
+unsafe fn wani_memory_init(
+    store: &mut dyn VMStore,
+    _: InstanceId,
+    dst: usize,
+    src: *mut u8,
+    len: usize,
+) -> Result<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    // The compiler bounds-checked the source against a compiled data segment.
+    let data = unsafe { core::slice::from_raw_parts(src, len) };
+    wani_address_space(store).write(dst, data)
+}
+
 // Implementation of `ref.func`.
 fn ref_func(store: &mut dyn VMStore, instance: InstanceId, func_index: u32) -> NonNull<u8> {
     let (instance, registry) = store.instance_and_module_registry_mut(instance);

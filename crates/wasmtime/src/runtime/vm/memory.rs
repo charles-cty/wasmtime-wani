@@ -135,6 +135,10 @@ impl RuntimeMemoryCreator for DefaultMemoryCreator {
         minimum: usize,
         maximum: Option<usize>,
     ) -> Result<Box<dyn RuntimeLinearMemory>> {
+        ensure!(
+            !memory_tunables.tunables().wani_native_addresses,
+            "WANI memory must be allocated by the guest address-space manager"
+        );
         #[cfg(has_virtual_memory)]
         if memory_tunables.tunables().signals_based_traps
             || memory_tunables.guard_size() > 0
@@ -539,6 +543,7 @@ pub struct LocalMemory {
     memory_may_move: bool,
     memory_guard_size: usize,
     memory_reservation: usize,
+    wani_native_addresses: bool,
 
     /// An optional CoW mapping that provides the initial content of this
     /// memory.
@@ -591,6 +596,7 @@ impl LocalMemory {
             memory_image,
             memory_guard_size: memory_tunables.guard_size().try_into().unwrap(),
             memory_reservation: memory_tunables.reservation().try_into().unwrap(),
+            wani_native_addresses: memory_tunables.tunables().wani_native_addresses,
         })
     }
 
@@ -766,6 +772,9 @@ impl LocalMemory {
 
     pub fn wasm_accessible(&self) -> Range<usize> {
         let base = self.alloc.base().as_mut_ptr() as usize;
+        if self.wani_native_addresses {
+            return base..self.alloc.byte_capacity();
+        }
         // From the base add:
         //
         // * max(capacity, reservation) -- all memory is guaranteed to have at

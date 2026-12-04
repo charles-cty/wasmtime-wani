@@ -9,6 +9,9 @@ macro_rules! foreach_builtin_function {
             memory_copy(vmctx: vmctx, dst: pointer, src: pointer, len: size);
             // Returns an index for wasm's `memory.fill` instruction.
             memory_fill(vmctx: vmctx, dst: pointer, val: u32, len: size);
+            wani_memory_copy(vmctx: vmctx, dst: size, src: size, len: size) -> bool;
+            wani_memory_fill(vmctx: vmctx, dst: size, val: u32, len: size) -> bool;
+            wani_memory_init(vmctx: vmctx, dst: size, src: pointer, len: size) -> bool;
             // Returns the current size of the passive `elem` segment.
             passive_elem_segment_len(vmctx: vmctx, elem: u32) -> size;
             // Returns the base address of the passive `elem` segment.

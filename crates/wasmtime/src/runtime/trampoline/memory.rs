@@ -110,7 +110,8 @@ impl RuntimeMemoryCreator for MemoryCreatorProxy {
         maximum: Option<usize>,
     ) -> Result<Box<dyn RuntimeLinearMemory>> {
         let reserved_size_in_bytes = Some(memory_tunables.reservation().try_into().unwrap());
-        self.0
+        let mem = self
+            .0
             .new_memory(
                 MemoryType::from_wasmtime_memory(ty),
                 minimum,
@@ -118,8 +119,16 @@ impl RuntimeMemoryCreator for MemoryCreatorProxy {
                 reserved_size_in_bytes,
                 usize::try_from(memory_tunables.guard_size()).unwrap(),
             )
-            .map(|mem| Box::new(LinearMemoryProxy { mem }) as Box<dyn RuntimeLinearMemory>)
-            .map_err(|e| format_err!(e))
+            .map_err(|e| format_err!(e))?;
+        if memory_tunables.tunables().wani_native_addresses {
+            ensure!(
+                mem.as_ptr().addr() == crate::WANI_LINEAR_BASE
+                    && mem.byte_size() == minimum
+                    && mem.byte_capacity() >= minimum,
+                "Invalid WANI linear memory layout"
+            );
+        }
+        Ok(Box::new(LinearMemoryProxy { mem }))
     }
 }
 

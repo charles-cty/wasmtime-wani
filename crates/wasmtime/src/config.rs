@@ -170,6 +170,8 @@ pub struct Config {
     #[cfg(feature = "runtime")]
     pub(crate) mem_creator: Option<Arc<dyn RuntimeMemoryCreator>>,
     #[cfg(feature = "runtime")]
+    pub(crate) wani_address_space: Option<Arc<dyn crate::WaniAddressSpace>>,
+    #[cfg(feature = "runtime")]
     pub(crate) custom_code_memory: Option<Arc<dyn CustomCodeMemory>>,
     pub(crate) allocation_strategy: InstanceAllocationStrategy,
     pub(crate) max_wasm_stack: usize,
@@ -281,6 +283,8 @@ impl Config {
             profiling_strategy: ProfilingStrategy::None,
             #[cfg(feature = "runtime")]
             mem_creator: None,
+            #[cfg(feature = "runtime")]
+            wani_address_space: None,
             #[cfg(feature = "runtime")]
             custom_code_memory: None,
             allocation_strategy: InstanceAllocationStrategy::OnDemand,
@@ -1696,6 +1700,18 @@ impl Config {
     #[cfg(feature = "runtime")]
     pub fn with_host_memory(&mut self, mem_creator: Arc<dyn MemoryCreator>) -> &mut Self {
         self.mem_creator = Some(Arc::new(MemoryCreatorProxy(mem_creator)));
+        self.wani_address_space = None;
+        self
+    }
+
+    /// Supplies memory creation and checked bulk access for WANI native addresses.
+    #[cfg(feature = "runtime")]
+    pub fn with_wani_address_space(
+        &mut self,
+        address_space: Arc<dyn crate::WaniAddressSpace>,
+    ) -> &mut Self {
+        self.with_host_memory(address_space.clone());
+        self.wani_address_space = Some(address_space);
         self
     }
 
@@ -2769,8 +2785,9 @@ impl Config {
                 "WANI native addresses require native traps"
             );
             ensure!(
-                !features.contains(WasmFeatures::MULTI_MEMORY),
-                "WANI requires a single address space"
+                !features.intersects(WasmFeatures::MULTI_MEMORY | WasmFeatures::CUSTOM_PAGE_SIZES)
+                    && !features.threads(),
+                "WANI requires single-threaded memory with 64 KiB pages"
             );
             ensure!(
                 !tunables.memory_may_move && !tunables.memory_init_cow,
@@ -2864,7 +2881,19 @@ impl Config {
         &self,
         tunables: &Tunables,
     ) -> Result<Box<dyn InstanceAllocator + Send + Sync>> {
-        let _ = tunables;
+        ensure!(
+            tunables.wani_native_addresses == self.wani_address_space.is_some(),
+            "WANI native addresses and the guest address-space manager must be configured together"
+        );
+        if tunables.wani_native_addresses {
+            ensure!(
+                matches!(
+                    self.allocation_strategy,
+                    InstanceAllocationStrategy::OnDemand
+                ),
+                "WANI requires on-demand instance allocation"
+            );
+        }
 
         match &self.allocation_strategy {
             InstanceAllocationStrategy::OnDemand => {
@@ -3257,6 +3286,11 @@ impl Config {
         self.tunables.wani_native_addresses = Some(true);
         self.memory_may_move(false);
         self.memory_init_cow(false);
+        self.memory_reservation(0);
+        self.memory_reservation_for_growth(0);
+        self.memory_guard_size(0);
+        self.guard_before_linear_memory(false);
+        self.wasm_custom_page_sizes(false);
         self.wasm_multi_memory(false);
         self
     }

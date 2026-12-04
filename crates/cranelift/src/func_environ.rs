@@ -3686,7 +3686,7 @@ impl FuncEnvironment<'_> {
             ..
         } = op
         {
-            if bytes <= INLINE_COPY_MAX_BYTES {
+            if bytes <= INLINE_COPY_MAX_BYTES && !self.wani_native_addresses() {
                 let src_region = self.bulk_copy_alias_region(builder.func, src_entity);
                 let dst_region = self.bulk_copy_alias_region(builder.func, dst_entity);
                 self.emit_inline_memcpy(builder, dst, src, bytes, src_region, dst_region);
@@ -3700,12 +3700,30 @@ impl FuncEnvironment<'_> {
         // Performs a raw call to the actual libcall, as dictated by the
         // provided `op`.
         match op {
-            BulkOp::MemoryCopy { dst, src, len, .. } => {
-                let memory_copy = self.builtin_functions.memory_copy(&mut builder.func);
+            BulkOp::MemoryCopy {
+                dst,
+                src,
+                len,
+                src_entity,
+                ..
+            } => {
+                let memory_copy = if self.wani_native_addresses() {
+                    if matches!(src_entity, CheckedEntity::Memory(_)) {
+                        self.builtin_functions.wani_memory_copy(&mut builder.func)
+                    } else {
+                        self.builtin_functions.wani_memory_init(&mut builder.func)
+                    }
+                } else {
+                    self.builtin_functions.memory_copy(&mut builder.func)
+                };
                 builder.ins().call(memory_copy, &[vmctx, dst, src, len]);
             }
             BulkOp::MemoryFill { dst, val, len } => {
-                let memory_fill = self.builtin_functions.memory_fill(&mut builder.func);
+                let memory_fill = if self.wani_native_addresses() {
+                    self.builtin_functions.wani_memory_fill(&mut builder.func)
+                } else {
+                    self.builtin_functions.memory_fill(&mut builder.func)
+                };
                 builder.ins().call(memory_fill, &[vmctx, dst, val, len]);
             }
         }
@@ -4163,6 +4181,15 @@ impl FuncEnvironment<'_> {
         let idx_clif_type = index_type_to_ir_type(idx_type);
         assert_eq!(builder.func.dfg.value_type(idx), idx_clif_type);
         assert_eq!(builder.func.dfg.value_type(len), idx_clif_type);
+
+        if self.wani_native_addresses() && matches!(entity, CheckedEntity::Memory(_)) {
+            // The runtime checks the full range against the address-space manager.
+            return Ok(self.unchecked_cast_wasm_addr_to_native_addr(
+                &mut builder.cursor(),
+                idx,
+                idx_type,
+            ));
+        }
 
         // Load the entity size, as `pointer_type`.
         let entity_size = match entity {
@@ -6072,6 +6099,18 @@ impl FuncEnvironment<'_> {
 
         // Model the initialization here as a `memory.init`.
         let len = self.load_runtime_data_length(builder, data);
+        if self.wani_native_addresses() {
+            // At instantiation an active segment must fit in the initial
+            // window, even if another committed mapping is at its address.
+            let idx_type = self.module.memories[memory].idx_type;
+            let start = self.cast_index_to_i64(&mut builder.cursor(), offset, idx_type);
+            let len = builder.ins().uextend(I64, len);
+            let trap = ir::TrapCode::HEAP_OUT_OF_BOUNDS;
+            let end = self.uadd_overflow_trap(builder, start, len, trap);
+            let bound = self.memory_size_in_bytes(&mut builder.cursor(), memory);
+            let out_of_bounds = builder.ins().icmp(IntCC::UnsignedGreaterThan, end, bound);
+            self.trapnz(builder, out_of_bounds, trap);
+        }
         let start = builder.ins().iconst(I32, 0);
         let cost = self.tunables.operator_cost.variable().memory_init_per_byte;
         self.pre_translate_bulk_op(builder, len, cost)?;

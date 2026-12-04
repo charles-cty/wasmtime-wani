@@ -358,6 +358,12 @@ impl Memory {
         buffer: &mut [u8],
     ) -> Result<(), MemoryAccessError> {
         let store = store.as_context();
+        if let Some(space) = &store.engine().config().wani_address_space {
+            self.check_access(&store, offset, buffer.len())?;
+            return space
+                .read(offset, buffer)
+                .map_err(|_| MemoryAccessError { _private: () });
+        }
         let slice = self
             .data(&store)
             .get(offset..)
@@ -389,12 +395,32 @@ impl Memory {
         buffer: &[u8],
     ) -> Result<(), MemoryAccessError> {
         let mut context = store.as_context_mut();
+        if let Some(space) = &context.engine().config().wani_address_space {
+            self.check_access(&context, offset, buffer.len())?;
+            return space
+                .write(offset, buffer)
+                .map_err(|_| MemoryAccessError { _private: () });
+        }
         self.data_mut(&mut context)
             .get_mut(offset..)
             .and_then(|s| s.get_mut(..buffer.len()))
             .ok_or(MemoryAccessError { _private: () })?
             .copy_from_slice(buffer);
         Ok(())
+    }
+
+    fn check_access(
+        &self,
+        store: impl AsContext,
+        offset: usize,
+        len: usize,
+    ) -> Result<(), MemoryAccessError> {
+        let size = self.data_size(store);
+        if offset <= size && len <= size - offset {
+            Ok(())
+        } else {
+            Err(MemoryAccessError { _private: () })
+        }
     }
 
     /// Returns this memory as a native Rust slice.
@@ -404,10 +430,11 @@ impl Memory {
     ///
     /// # Panics
     ///
-    /// Panics if this memory doesn't belong to `store`.
+    /// Panics if this memory doesn't belong to `store` or uses WANI native addresses.
     pub fn data<'a, T: 'static>(&self, store: impl Into<StoreContext<'a, T>>) -> &'a [u8] {
         unsafe {
             let store = store.into();
+            assert!(store.engine().config().wani_address_space.is_none());
             let definition = store[self.instance].memory(self.index);
             debug_assert!(!self.ty(store).is_shared());
             slice::from_raw_parts(definition.base.as_ptr(), definition.current_length())
@@ -421,13 +448,14 @@ impl Memory {
     ///
     /// # Panics
     ///
-    /// Panics if this memory doesn't belong to `store`.
+    /// Panics if this memory doesn't belong to `store` or uses WANI native addresses.
     pub fn data_mut<'a, T: 'static>(
         &self,
         store: impl Into<StoreContextMut<'a, T>>,
     ) -> &'a mut [u8] {
         unsafe {
             let store = store.into();
+            assert!(store.engine().config().wani_address_space.is_none());
             let definition = store[self.instance].memory(self.index);
             debug_assert!(!self.ty(store).is_shared());
             slice::from_raw_parts_mut(definition.base.as_ptr(), definition.current_length())
@@ -761,6 +789,9 @@ pub unsafe trait LinearMemory: Send + Sync + 'static {
     fn as_ptr(&self) -> *mut u8;
 }
 
+/// First address of the WANI linear memory window.
+pub const WANI_LINEAR_BASE: usize = 64 * 1024;
+
 /// A memory creator. Can be used to provide a memory creator
 /// to wasmtime which supplies host managed memory.
 ///
@@ -813,6 +844,24 @@ pub unsafe trait MemoryCreator: Send + Sync {
         reserved_size_in_bytes: Option<usize>,
         guard_size_in_bytes: usize,
     ) -> Result<Box<dyn LinearMemory>, String>;
+}
+
+/// Address space used by the WANI native memory model.
+///
+/// # Safety
+/// Linear memory's base must be the first accessible byte at 64 KiB. Its sizes
+/// include the inaccessible prefix. Bounds for native bulk operations must be
+/// checked against committed mappings and their protections before accessing
+/// any bytes. The checks and access must be synchronized with mapping changes.
+pub unsafe trait WaniAddressSpace: MemoryCreator {
+    /// Reads guest memory into an owned host buffer.
+    fn read(&self, address: usize, output: &mut [u8]) -> Result<()>;
+    /// Writes an owned host buffer to guest memory.
+    fn write(&self, address: usize, input: &[u8]) -> Result<()>;
+    /// Copies between guest addresses with overlap support, including section aliases.
+    fn copy(&self, destination: usize, source: usize, bytes: usize) -> Result<()>;
+    /// Fills a writable guest range with a byte value.
+    fn fill(&self, destination: usize, value: u8, bytes: usize) -> Result<()>;
 }
 
 /// A constructor for externally-created shared memory.
