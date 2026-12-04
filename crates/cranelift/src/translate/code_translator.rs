@@ -3620,12 +3620,18 @@ fn prepare_addr(
 
     if environ.wani_native_addresses() {
         let addr = if builder.func.dfg.value_type(index) == I32 {
-            // A wasm32 memarg plus its zero-extended operand can address up to 8 GiB.
-            // The worker reserves an inaccessible range from 4 GiB through 8 GiB.
             let extended = builder.ins().uextend(I64, index);
-            builder
-                .ins()
-                .iadd_imm_s(extended, memarg.offset.cast_signed())
+            if memarg.offset == 0 {
+                extended
+            } else {
+                // The sum has 33 bits. Sign-extending its high bit sends
+                // out-of-range starts to inaccessible Windows kernel addresses.
+                let sum = builder
+                    .ins()
+                    .iadd_imm_s(extended, memarg.offset.cast_signed());
+                let shifted = builder.ins().ishl_imm_u(sum, 31);
+                builder.ins().sshr_imm_u(shifted, 31)
+            }
         } else if memarg.offset != 0 {
             let offset = builder.ins().iconst(I64, memarg.offset.cast_signed());
             environ.uadd_overflow_trap(builder, index, offset, ir::TrapCode::HEAP_OUT_OF_BOUNDS)
